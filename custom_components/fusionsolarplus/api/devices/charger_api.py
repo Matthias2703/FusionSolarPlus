@@ -205,6 +205,10 @@ def _query_plan(client: Any, charger_dn_id: str) -> dict:
     url = f"{_base_url(client)}/rest/neteco/web/homemgr/v1/charger/plan/query-plan"
     r = client._session.get(url=url, params={"dnId": int(charger_dn_id)})
     body = _json(r)
+    if isinstance(body, dict) and "switchOn" not in body and body.get("plans") == []:
+        # With no plans configured the cloud omits switchOn entirely instead
+        # of reporting it as off (seen on a charger without an EMMA).
+        body["switchOn"] = 0
     if not isinstance(body, dict) or "switchOn" not in body:
         # Fail closed: a missing switchOn must not read as "schedule off".
         raise RuntimeError(f"query-plan returned no switchOn: {body!r}")

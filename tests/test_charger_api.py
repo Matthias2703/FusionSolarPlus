@@ -135,6 +135,17 @@ def test_query_plan_fails_closed_without_switch_on():
         charger_api._query_plan(client, "302")
 
 
+def test_query_plan_defaults_switch_on_off_when_no_plans_exist():
+    client = Client(
+        {"query-plan": Response({"isSupportMaxPower": True, "plans": []})}
+    )
+    assert charger_api._query_plan(client, "302") == {
+        "isSupportMaxPower": True,
+        "plans": [],
+        "switchOn": 0,
+    }
+
+
 def test_only_whitelisted_signals_can_be_written():
     client = Client({})
     for signal in (20006, 20007, 20012, 20014):
