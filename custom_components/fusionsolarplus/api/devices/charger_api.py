@@ -34,6 +34,7 @@ CHARGER = "charger"
 
 WORKING_MODE_SIGNAL_ID = 20002  # 0 = Normal charge, 1 = PV Power Preferred
 CONNECTOR_NUMBER = 1  # the SCharger has one gun; the app always sends gunNumber 1
+CHARGE_STATUS_WAITING = 10  # armed, waiting for the next charging plan
 
 # Only these signals may ever be written. Which dn they live on was taken
 # from the app's own requests: they all belong to the connector (tree child).
@@ -409,19 +410,49 @@ def start_charging(client: Any, device_dn: str) -> Any:
     )
 
 
+def _is_waiting_for_plan(client: Any, device_dn: str) -> bool:
+    """True if the plans are on and the charger already waits for the next one.
+
+    A failed read counts as "no": the command is then sent as usual and the
+    cloud decides.
+    """
+    try:
+        _, charger_dn_id = _get_dn_ids(client, device_dn)
+        url = f"{_base_url(client)}/rest/neteco/web/homemgr/v1/charger/status/charge-status"
+        payload = {
+            "dnId": int(charger_dn_id),
+            "needRealTimeStatus": True,
+            "gunNumber": CONNECTOR_NUMBER,
+        }
+        body = _json(client._session.post(url=url, json=payload))
+        if not isinstance(body, dict):
+            return False
+        if str(body.get("chargeStatus")) != str(CHARGE_STATUS_WAITING):
+            return False
+        return _truthy(_query_plan(client, charger_dn_id)["switchOn"])
+    except Exception as err:
+        _LOGGER.debug("Could not read the charge status: %r", err)
+        return False
+
+
 def schedule_charging(client: Any, device_dn: str) -> Any:
     """Arm the saved charging plans (the app's "Schedule" button).
 
     Unlike start-charge this does not charge right away: the charger waits
     (chargeStatus 10) and charges inside the plans. The app sends it in
-    "Scheduled Charging" mode, after switching the plans on.
+    "Scheduled Charging" mode, after switching the plans on. Nothing is sent
+    if the charger already waits for a plan, because the cloud rejects that.
     """
-    return _charge_command(
-        client,
-        device_dn,
-        "auth/confirm-auth",
-        {"accountId": "", "authType": 0, "gunNumber": CONNECTOR_NUMBER},
-    )
+    with _client_lock(client):
+        client.keep_alive()
+        if _is_waiting_for_plan(client, device_dn):
+            return CHARGE_STATUS_WAITING
+        return _charge_command(
+            client,
+            device_dn,
+            "auth/confirm-auth",
+            {"accountId": "", "authType": 0, "gunNumber": CONNECTOR_NUMBER},
+        )
 
 
 def stop_charging(client: Any, device_dn: str) -> Any:

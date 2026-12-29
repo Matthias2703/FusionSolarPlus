@@ -136,9 +136,7 @@ def test_query_plan_fails_closed_without_switch_on():
 
 
 def test_query_plan_defaults_switch_on_off_when_no_plans_exist():
-    client = Client(
-        {"query-plan": Response({"isSupportMaxPower": True, "plans": []})}
-    )
+    client = Client({"query-plan": Response({"isSupportMaxPower": True, "plans": []})})
     assert charger_api._query_plan(client, "302") == {
         "isSupportMaxPower": True,
         "plans": [],
@@ -196,12 +194,57 @@ def test_stop_charging_sends_what_the_app_sends_to_the_charger_dn():
     }
 
 
+def schedule_client(charge_status, switch_on=1, confirm_auth=None):
+    return Client(
+        {
+            "status/charge-status": charge_status,
+            "plan/query-plan": Response({"switchOn": switch_on, "plans": PLANS}),
+            "auth/confirm-auth": confirm_auth or Response(None),
+        }
+    )
+
+
 def test_schedule_charging_sends_what_the_app_sends_to_the_charger_dn():
-    client = Client({"auth/confirm-auth": Response(None)})
+    client = schedule_client(Response({"chargeStatus": 1}))
     assert charger_api.schedule_charging(client, "NE=1") is None
     sent = client._session.writes("auth/confirm-auth")[0][2]["json"]
     assert sent == {"accountId": "", "authType": 0, "gunNumber": 1, "dnId": 302}
     assert client._session.writes("charge/start-charge") == []
+    status = client._session.writes("status/charge-status")[0][2]["json"]
+    assert status == {"dnId": 302, "needRealTimeStatus": True, "gunNumber": 1}
+
+
+def test_schedule_charging_sends_nothing_when_already_waiting_for_a_plan():
+    # The cloud answers confirm-auth with HTTP 500 in this state.
+    client = schedule_client(
+        Response({"chargeStatus": 10}), confirm_auth=Response(None, status=500)
+    )
+    assert charger_api.schedule_charging(client, "NE=1") == 10
+    assert client._session.writes("auth/confirm-auth") == []
+
+
+@pytest.mark.parametrize(
+    "charge_status, switch_on",
+    [
+        (Response({"chargeStatus": 10}), 0),  # waiting, but not for a plan
+        (Response({"chargeStatus": 3}), 1),  # charging
+        (Response(None), 1),
+        (Response({"exceptionId": "PVMS.1"}), 1),
+        (Response(None, status=500), 1),
+    ],
+)
+def test_schedule_charging_is_sent_unless_it_surely_waits(charge_status, switch_on):
+    client = schedule_client(charge_status, switch_on)
+    charger_api.schedule_charging(client, "NE=1")
+    assert len(client._session.writes("auth/confirm-auth")) == 1
+
+
+def test_schedule_charging_still_reports_a_rejected_command():
+    client = schedule_client(
+        Response({"chargeStatus": 1}), confirm_auth=Response(None, status=500)
+    )
+    with pytest.raises(RuntimeError):
+        charger_api.schedule_charging(client, "NE=1")
 
 
 @pytest.mark.parametrize("body", [None, {}])
